@@ -10,7 +10,7 @@
 //! Every command passes the account's limits first, and every answer line counts its bytes.
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -166,6 +166,13 @@ pub(crate) struct Session {
     capabilities: Vec<String>,
     pub(crate) use_gmail: bool,
     gmail_folders: Option<Vec<hyperbox_core::contract::source::RemoteFolder>>,
+    /// The mailboxes that the person hid: sync and search do not read them, and a Message that
+    /// goes to the Trash keeps its copies there.
+    pub(crate) hidden: Arc<HashSet<String>>,
+    /// The namespace prefixes of other people's and shared mailboxes; `None` until LIST.
+    shared: Option<Vec<String>>,
+    /// The last `* NAMESPACE` line, which `imap-proto` does not read.
+    namespace: Vec<u8>,
     qresync: bool,
     /// The mailbox of the last successful SELECT or EXAMINE. STATUS is not used on it
     /// (RFC 3501 §6.3.10).
@@ -243,6 +250,9 @@ impl Session {
             capabilities: Vec::new(),
             use_gmail: false,
             gmail_folders: None,
+            hidden: Arc::default(),
+            shared: None,
+            namespace: Vec::new(),
             qresync: false,
             selected: None,
             unreadable: false,
@@ -277,6 +287,9 @@ impl Session {
                 qresync: false,
                 use_gmail: false,
                 gmail_folders: None,
+                hidden: Arc::default(),
+                shared: None,
+                namespace: Vec::new(),
                 selected: None,
                 unreadable: false,
                 last_used,
@@ -529,8 +542,33 @@ impl Session {
             self.gmail_folders = Some(folders.clone());
             Ok(folders)
         } else {
-            Ok(crate::folders::folders(listed))
+            let shared = self.shared_prefixes().await?;
+            Ok(crate::folders::folders(listed, &shared))
         }
+    }
+
+    /// Asked once per connection. A server without NAMESPACE, or one that refuses it, tells of
+    /// no shared mailboxes.
+    async fn shared_prefixes(&mut self) -> Result<Vec<String>> {
+        if let Some(shared) = &self.shared {
+            return Ok(shared.clone());
+        }
+        let mut shared = Vec::new();
+        if self.has("NAMESPACE") {
+            self.namespace.clear();
+            match self.run(Command::new("NAMESPACE"), |_| false).await {
+                Ok(_) => shared = crate::folders::shared_prefixes(&self.namespace),
+                Err(Error::Rejected(_)) if self.usable() => {}
+                Err(e) => return Err(e),
+            }
+        }
+        self.shared = Some(shared.clone());
+        Ok(shared)
+    }
+
+    /// Whether the mailbox belongs to another person or is shared. False before the first LIST.
+    pub(crate) fn is_shared(&self, path: &str) -> bool {
+        crate::folders::is_shared(path, self.shared.as_deref().unwrap_or_default())
     }
 
     pub(crate) async fn gmail_folders(
@@ -1163,7 +1201,9 @@ impl Session {
                 // Some servers send untagged lines that `imap-proto` does not know. The caller
                 // must hear of one that names messages: a missing line reads as missing mail.
                 Err(_) if line.starts_with(b"* ") => {
-                    if names_messages(&line) {
+                    if line.starts_with(b"* NAMESPACE ") {
+                        self.namespace = line;
+                    } else if names_messages(&line) {
                         log::warn!("{name}: a line of the IMAP server could not be read");
                         self.unreadable = true;
                     }

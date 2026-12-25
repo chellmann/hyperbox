@@ -384,6 +384,12 @@ Item {
         function onArchiveFoldersFound(account, json) {
             if (account === root.accountId) accountPage.archiveFacts = JSON.parse(json)
         }
+        function onFolderChoicesFound(account, json) {
+            if (account !== root.accountId || !accountPage.visible) return
+            const folders = JSON.parse(json)
+            if (folders) accountPage.folderDialog.show(folders)
+            else root.showToast(qsTr("Hyperbox could not read the folders. Try again."), true)
+        }
         function onAccountUpdated(account, error) {
             if (account === root.accountId) root.requestArchive(false)
             if (account === root.importingFor) {
@@ -1454,6 +1460,8 @@ Item {
         }
         onUnifiedToggled: on => MailService.setAccountUnified(root.account.id, on)
         onArchiveFolderChosen: id => MailService.setArchiveFolder(root.account.id, id)
+        onFoldersRequested: MailService.folderChoices(root.account.id)
+        onHiddenFoldersChosen: ids => MailService.setHiddenFolders(root.account.id, JSON.stringify(ids))
         iconSearch: query => JSON.parse(MailService.searchIcons(query))
         onSenderNameSaved: name => MailService.setSenderName(root.account.id, name)
         onIdentitySaved: (address, name) => MailService.saveIdentity(root.account.id, address, name)

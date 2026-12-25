@@ -624,6 +624,11 @@ fn handle(server: &mut Server, conn: &mut Conn, tag: &str, args: &[Tok]) -> (Str
             }
             out += &ok("enabled");
         }
+        // The mailboxes under "shared/" are other people's.
+        "NAMESPACE" => {
+            out += "* NAMESPACE ((\"\" \"/\")) ((\"shared/\" \"/\")) NIL\r\n";
+            out += &ok("done");
+        }
         "LIST" => {
             for m in &server.mailboxes {
                 let name = if server.list_literals {

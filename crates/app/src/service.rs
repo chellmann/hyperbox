@@ -36,6 +36,7 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::hidden_folders;
 use hyperbox_demo::{DEMO_NOW, DemoSource, demo_accounts};
 use hyperbox_imap::ImapSettings;
 use hyperbox_store::SqliteStore;
@@ -794,7 +795,7 @@ impl Service {
     /// archive to (`archive::can_choose`).
     pub async fn set_archive_folder(&self, id: AccountId, folder: Option<String>) -> Result<()> {
         let _changing = self.account_changes.lock().await;
-        let mut account = self
+        let account = self
             .account(id)
             .ok_or_else(|| Error::NotFound("This account is removed.".into()))?;
         let choice = match folder {
@@ -813,8 +814,73 @@ impl Service {
                 })
             }
         };
-        account.settings = archive::with_choice(&account.settings, choice.as_ref());
-        self.save_accounts(vec![account]).await
+        let settings = archive::with_choice(&account.settings, choice.as_ref());
+        self.save_folder_settings(account, settings).await
+    }
+
+    /// The Folders a person may hide, as JSON `[{ id, label, folder, depth, group, parent,
+    /// hidden }]`: the tree of the sidebar with the hidden ones (`mailbox::tree`), without the
+    /// Folder that was chosen for Archive.
+    pub async fn folder_choices(&self, id: AccountId) -> Result<serde_json::Value> {
+        let account = self
+            .account(id)
+            .ok_or_else(|| Error::NotFound("This account is removed.".into()))?;
+        let folders = self.read(move |store| store.folders(id)).await?;
+        let hidden = hidden_folders::ids(&account.settings);
+        let archive = archive::choice(&account.settings).map(|c| c.id);
+        let offered = folders
+            .iter()
+            .filter(|f| Some(&f.remote_id) != archive.as_ref());
+        Ok(crate::mailbox::tree(offered)
+            .iter()
+            .map(|row| {
+                serde_json::json!({
+                    "id": row.id,
+                    "label": row.label,
+                    "folder": row.folder,
+                    "depth": row.depth,
+                    "group": row.group,
+                    "parent": row.parent,
+                    "hidden": hidden.contains(&row.id),
+                })
+            })
+            .collect())
+    }
+
+    /// Hides these Folders (remote ids) and shows every other one (Settings › the account ›
+    /// "Folders"). Hyperbox stops reading them; nothing changes on the server.
+    pub async fn set_hidden_folders(&self, id: AccountId, hidden: Vec<String>) -> Result<()> {
+        let _changing = self.account_changes.lock().await;
+        let account = self
+            .account(id)
+            .ok_or_else(|| Error::NotFound("This account is removed.".into()))?;
+        let folders = self.read(move |store| store.folders(id)).await?;
+        let hidden: Vec<String> = folders
+            .into_iter()
+            .filter(|f| f.role.is_none() && hidden.contains(&f.remote_id))
+            .map(|f| f.remote_id)
+            .collect();
+        let settings = hidden_folders::with_ids(&account.settings, &hidden);
+        self.save_folder_settings(account, settings).await
+    }
+
+    /// Saves `settings`. The IMAP source reads the hidden Folders when it is made, so a change
+    /// of them runs the Account's loop again.
+    async fn save_folder_settings(
+        &self,
+        mut account: Account,
+        settings: serde_json::Value,
+    ) -> Result<()> {
+        let changed = hidden_folders::ids(&account.settings) != hidden_folders::ids(&settings);
+        account.settings = settings;
+        self.save_accounts(vec![account.clone()]).await?;
+        if changed && matches!(account.mail.backend, MailBackend::Imap(_)) {
+            // A token refresh in flight must not save its token over the new source's.
+            self.backends.retire(account.id).await;
+            let session = self.backends.build(&account)?;
+            self.engine.restart(account.id, session).await?;
+        }
+        Ok(())
     }
 
     /// The facts of the "Archive folder" choice, as JSON: `automatic` (the name of the Folder
@@ -1459,6 +1525,41 @@ pub(crate) mod tests {
             archive::choice(&service.account(id).unwrap().settings),
             None
         );
+    }
+
+    /// The "Folders" choice: the tree lists the person's own Folders, a hidden one leaves the
+    /// sidebar's rows, a mailbox with a job (the Inbox) and an unknown id are never hidden, and
+    /// a Folder chosen for Archive shows again.
+    #[test]
+    fn hidden_folders_save_without_the_ones_with_a_job() {
+        let service = Service::start(&Mode::Demo).unwrap();
+        let id = service.accounts()[0].id;
+        let choices = || {
+            let json = service.runtime.block_on(service.folder_choices(id));
+            json.unwrap().as_array().unwrap().clone()
+        };
+        let travel = choices()
+            .iter()
+            .find(|f| f["label"] == "Travel")
+            .unwrap()
+            .clone();
+        assert_eq!(travel["hidden"], false);
+        assert!(!choices().iter().any(|f| f["label"] == "Inbox"));
+        let travel = travel["id"].as_str().unwrap().to_owned();
+
+        let hide = vec![travel.clone(), "INBOX".into(), "Nowhere".into()];
+        let saved = service
+            .runtime
+            .block_on(service.set_hidden_folders(id, hide));
+        saved.unwrap();
+        let hidden = || hidden_folders::ids(&service.account(id).unwrap().settings);
+        assert_eq!(hidden(), std::slice::from_ref(&travel));
+        let row = choices().into_iter().find(|f| f["id"] == *travel).unwrap();
+        assert_eq!(row["hidden"], true);
+
+        let archive = service.set_archive_folder(id, Some(travel));
+        service.runtime.block_on(archive).unwrap();
+        assert!(hidden().is_empty());
     }
 
     /// A rename and a new mark save to the store; a mark in use swaps; the sync window goes to

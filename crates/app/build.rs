@@ -127,6 +127,7 @@ fn main() {
                     "qml/OutboxReader.qml",
                     "qml/AddAccount.qml",
                     "qml/FileImport.qml",
+                    "qml/FolderChoiceDialog.qml",
                     "qml/ImportExportPage.qml",
                     "qml/ImportList.qml",
                     "qml/ImportRow.qml",

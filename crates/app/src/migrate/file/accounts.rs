@@ -16,6 +16,7 @@ use crate::{account_icons, mailbox};
 const SYNC_DAYS: &str = "sync_days";
 const UNIFIED: &str = "unified";
 const ARCHIVE: &str = "archive_folder";
+const HIDDEN: &str = "hidden_folders";
 /// The client that this computer registered for its sign-in (Fastmail): the sign-in works only
 /// with it.
 const CLIENT: &str = "oauth_client";
@@ -33,7 +34,7 @@ pub fn row(account: &Account, sign_ins: bool) -> AccountRow {
         local_facts(facts, sign_ins);
     }
     let setting = |name: &str| account.settings.get(name).filter(|v| !v.is_null()).cloned();
-    let choices = [SYNC_DAYS, UNIFIED, ARCHIVE]
+    let choices = [SYNC_DAYS, UNIFIED, ARCHIVE, HIDDEN]
         .into_iter()
         .filter_map(|name| Some((name.to_owned(), setting(name)?)))
         .collect();
@@ -147,6 +148,10 @@ fn choices(account: &mut Account, choices: &Map<String, Value>) {
     let folder = hyperbox_core::archive::choice(&Value::Object(choices.clone()));
     if folder.is_some() {
         account.settings = hyperbox_core::archive::with_choice(&account.settings, folder.as_ref());
+    }
+    let hidden = hyperbox_core::hidden_folders::ids(&Value::Object(choices.clone()));
+    if !hidden.is_empty() {
+        account.settings = hyperbox_core::hidden_folders::with_ids(&account.settings, &hidden);
     }
 }
 

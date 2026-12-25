@@ -37,6 +37,7 @@ use hyperbox_core::contract::model::{
 use hyperbox_core::contract::session::Session;
 use hyperbox_core::contract::source::{MailSource, MailSubmission, PasswordSource, TokenSource};
 use hyperbox_core::contract::{BoxFuture, Error, Result};
+use hyperbox_core::hidden_folders;
 use hyperbox_gmail::{DEFAULT_BASE_URL, GmailSource, SendAs};
 use hyperbox_graph::{ConsentPage, Graph, GraphMail, MailboxLimit};
 use hyperbox_imap::setup::gmail_settings;
@@ -211,6 +212,8 @@ impl Backends {
                 }
                 if gmail {
                     source = source.with_gmail_extensions();
+                } else {
+                    source = source.with_hidden(hidden_folders::ids(&account.settings));
                 }
                 let source = match window {
                     SyncWindow::Days(days) => source.with_window(days),

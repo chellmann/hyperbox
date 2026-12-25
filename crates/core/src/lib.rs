@@ -6,6 +6,7 @@ pub mod debug_fetch;
 pub mod demo;
 pub mod folder_names;
 pub mod gmail_search;
+pub mod hidden_folders;
 pub mod ipc;
 pub mod mail;
 pub mod private_fs;

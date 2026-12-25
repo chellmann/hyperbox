@@ -42,7 +42,8 @@ pub struct AccountRow {
     pub signatures: Option<Value>,
     pub icon: Option<Value>,
     /// The person's other choices for it, by name: `sync_days` (days of mail to keep, or
-    /// "all"), `unified` (false: not in the unified mailboxes), `archive_folder` ({id, name}).
+    /// "all"), `unified` (false: not in the unified mailboxes), `archive_folder` ({id, name}),
+    /// `hidden_folders` (the ids of the folders not in Hyperbox).
     pub choices: serde_json::Map<String, Value>,
 }
 

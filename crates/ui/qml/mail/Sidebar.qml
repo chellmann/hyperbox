@@ -51,6 +51,21 @@ T.Pane {
     signal composeClicked()
     signal mailboxActivated(real account, string key, string folder)
     signal accountToggled(int index, bool open)
+    // The folders whose sub-folders are hidden, by `folderKey`; the shell keeps them.
+    property var closedFolders: ({})
+    signal folderToggled(string key, bool open)
+
+    function folderKey(account, folder) { return account + ":" + folder.toLowerCase() }
+    // A folder above this one is closed.
+    function underClosed(account, folder) {
+        for (let at = folder.lastIndexOf("/"); at > 0; at = folder.lastIndexOf("/", at - 1))
+            if (closedFolders[folderKey(account, folder.slice(0, at))]) return true
+        return false
+    }
+    function unreadUnder(rows, folder) {
+        const above = folder.toLowerCase() + "/"
+        return rows.some(row => row.count > 0 && row.folder.toLowerCase().startsWith(above))
+    }
 
     // The mailbox list's one Tab stop takes the focus (F6), else Compose.
     function focusCurrent(reason = Qt.TabFocusReason) {
@@ -166,6 +181,7 @@ T.Pane {
     }
 
     // An account's folders, nested by path depth (Gmail categories first, as the store lists them).
+    // A `parent` row opens and closes its sub-folders; a `group` row holds no mail and does only that.
     component FolderRows: ColumnLayout {
         id: folderRows
         required property var accountData
@@ -173,20 +189,34 @@ T.Pane {
         property bool grouped: false
         Layout.fillWidth: true
         spacing: 1
+        readonly property var rows: (accountData?.rows ?? []).filter(row => row.folder !== "")
+        // A deeper level keeps this indent, so its name keeps some width.
+        readonly property int deepest: 5
         Repeater {
-            model: (folderRows.accountData?.rows ?? []).filter(row => row.folder !== "")
+            model: folderRows.rows
             delegate: Entry {
                 required property var modelData
                 icon.name: modelData.icon
                 text: modelData.label
-                depth: Math.min(modelData.depth, 2)
-                leftPadding: folderRows.grouped ? 22 + 24 * depth : [10, 30, 50][depth]
-                unread: modelData.count > 0
+                readonly property string key: root.folderKey(folderRows.accountData.id, modelData.folder)
+                visible: !root.underClosed(folderRows.accountData.id, modelData.folder)
+                depth: Math.min(modelData.depth ?? 0, folderRows.deepest)
+                leftPadding: folderRows.grouped ? 22 + 24 * Math.min(depth, 2) + 14 * Math.max(0, depth - 2) : 10 + 20 * Math.min(depth, 2) + 14 * Math.max(0, depth - 2)
+                expandable: modelData.parent ?? false
+                expanded: !root.closedFolders[key]
+                onExpandToggled: root.folderToggled(key, !expanded)
+                Keys.onLeftPressed: if (expandable && expanded) expandToggled()
+                Keys.onRightPressed: if (expandable && !expanded) expandToggled()
+                // A closed folder tells of the unread mail under it.
+                unread: modelData.count > 0 || (expandable && !expanded && root.unreadUnder(folderRows.rows, modelData.folder))
                 // A folder that is not counted has -1.
                 count: root.countUnread ? Math.max(0, modelData.count) : 0
                 countUnread: root.countUnread
                 current: root.isSelected(folderRows.accountData.id, "", modelData.folder)
-                onClicked: root.mailboxActivated(folderRows.accountData.id, "", modelData.folder)
+                onClicked: {
+                    if (modelData.group) expandToggled()
+                    else root.mailboxActivated(folderRows.accountData.id, "", modelData.folder)
+                }
             }
         }
     }

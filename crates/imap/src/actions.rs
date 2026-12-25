@@ -57,17 +57,56 @@ pub(crate) async fn apply(session: &mut Session, action: &Action) -> Result<Appl
                 .await
                 .map(|()| Applied::Unchanged);
             }
-            // Every real mailbox loses its copy. Removing from a virtual mailbox can delete
-            // the Message for good on some servers.
-            let remove: Vec<String> = folders
+            // Every real mailbox of the account loses its copy. Removing from a virtual mailbox
+            // can delete the Message for good on some servers. A mail to several people has the
+            // same Message-ID in each mailbox: the copy in another person's or a shared mailbox
+            // is theirs, and a hidden mailbox stays as it is.
+            let mut remove: Vec<String> = folders
                 .iter()
-                .filter(|f| f.remote_id != trash.remote_id && !is_virtual(f.role))
+                .filter(|f| {
+                    f.remote_id != trash.remote_id
+                        && !is_virtual(f.role)
+                        && !session.is_shared(&f.remote_id)
+                        && !session.hidden.contains(&f.remote_id)
+                })
                 .map(|f| f.remote_id.clone())
                 .collect();
+            // The Message is only in a shared or hidden mailbox: that copy goes to the Trash.
+            if let Some((home, ..)) = parse_remote_id(remote_id)
+                && home != trash.remote_id
+                && !remove.iter().any(|p| p == home)
+                && !folders
+                    .iter()
+                    .any(|f| f.remote_id == home && is_virtual(f.role))
+                && !has_copy(session, remote_id, &remove).await?
+            {
+                remove = vec![home.to_owned()];
+            }
             let add = [trash.remote_id.clone()];
             already_moved(move_message(session, remote_id, &add, &remove, Unsearchable::Skip).await)
         }
     }
+}
+
+/// Whether one of `paths` holds a copy of the Message. A Message that is gone has none: the
+/// move after this says so.
+async fn has_copy(session: &mut Session, remote_id: &str, paths: &[String]) -> Result<bool> {
+    let uid = match open(session, remote_id, false).await {
+        Ok((_, uid)) => uid,
+        Err(Error::NotFound(_)) => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let Some(id) = message_id_of(session, uid).await? else {
+        return Ok(false);
+    };
+    for path in paths {
+        match copies_in(session, path, &[id.as_str()]).await? {
+            Copies::Found(copies) if !copies.is_empty() => return Ok(true),
+            Copies::Refused => return Ok(false),
+            _ => {}
+        }
+    }
+    Ok(false)
 }
 
 /// A move or trash of a mailbox UID that is gone (its mailbox, or its UIDVALIDITY): the

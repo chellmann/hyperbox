@@ -177,7 +177,8 @@ pub(crate) async fn run(
     let may_have_known_copies = !gmail && state.folders.iter().any(|f| !f.known.is_empty());
     let mut hits = Vec::new();
     let mut more = false;
-    let targets = search_folders(&folders, query, gmail)?;
+    let mut targets = search_folders(&folders, query, gmail)?;
+    targets.retain(|f| !session.hidden.contains(&f.remote_id));
     let single_mailbox = targets.len() == 1;
     let excluded_folders: Vec<_> = folders
         .iter()

@@ -3,8 +3,8 @@
 //! and again after the engine changes the store (at most a few times a second during a sync).
 //!
 //! `json`: `{ unified, drafts, outbox: { count, failed, scheduled }, accounts: [{ id, name, tone,
-//! address, unread, new, unified, rows: [{ key, folder, label, icon, depth, count }] }] }`. The
-//! top `unified` is the Unified Inbox's unread count, `drafts` its local and distinct server drafts,
+//! address, unread, new, unified, rows: [{ key, folder, label, icon, depth, group, parent,
+//! count }] }] }` (`mailbox::Row`). The top `unified` is the Unified Inbox's unread count, `drafts` its local and distinct server drafts,
 //! both without the Accounts that are out of the unified mailboxes (an Account's `unified` is
 //! false). `unread` is an Account's Inbox unread count. A row's `count` is -1 when the row shows no
 //! count (`mailbox::Counted::None`).
@@ -46,6 +46,7 @@ use hyperbox_core::contract::model::{Account, AccountId, Timestamp};
 use hyperbox_core::contract::query::{Clause, Query, State, Term};
 use hyperbox_core::contract::source::DraftMirror;
 use hyperbox_core::contract::store::Store;
+use hyperbox_core::hidden_folders;
 use hyperbox_sync::{Event, OutboxItem, OutboxState};
 use serde_json::{Value, json};
 use tokio::sync::broadcast::error::RecvError;
@@ -121,7 +122,8 @@ fn read(
         let folders = store.folders(account.id)?;
         let mut rows = Vec::new();
         let mut inbox = 0;
-        for row in mailbox::rows(&folders) {
+        let hidden = hidden_folders::ids(&account.settings);
+        for row in mailbox::rows(&folders, &hidden) {
             let q = mailbox::row_query(&row, account, &folders);
             let count = match row.counted {
                 Counted::Unread => i64::from(unread(&q)?),
@@ -140,6 +142,8 @@ fn read(
                 "label": row.label,
                 "icon": row.icon,
                 "depth": row.depth,
+                "group": row.group,
+                "parent": row.parent,
                 "count": count,
             }));
         }

@@ -107,6 +107,7 @@ fn account_info_in(a: &Account, avatar_dir: Option<&std::path::Path>) -> Value {
         "syncWindow": SyncWindow::of(a).text(),
         "unified": crate::mailbox::in_unified(a),
         "archivePicker": archive_picker(a),
+        "folderPicker": folder_picker(a),
         "addresses": sender::view(a),
     })
 }
@@ -120,6 +121,12 @@ fn archive_picker(a: &Account) -> bool {
         MailBackend::Imap(_) | MailBackend::Jmap { .. }
     ) && a.semantics.archive == ArchiveMode::MoveToArchive
         && a.profile != ProfileId::Google
+}
+
+/// Whether Settings offers to hide Folders: an IMAP Account, whose source can leave a mailbox
+/// out of sync. Not Gmail, where a mail stays in All Mail whatever its labels.
+fn folder_picker(a: &Account) -> bool {
+    matches!(a.mail.backend, MailBackend::Imap(_)) && a.profile != ProfileId::Google
 }
 
 /// The engine's state of the Account now, and whether one of its services is blocked.
@@ -442,10 +449,12 @@ mod tests {
             crate::service::google_account("someone@example.com".into(), "Work".into(), 2);
         assert_eq!(account_info(&gmail())["archivePicker"], false);
         assert_eq!(account_info(&google_imap)["archivePicker"], false);
+        assert_eq!(account_info(&google_imap)["folderPicker"], false);
         let mut generic = google_imap.clone();
         generic.profile = ProfileId::Generic;
         generic.semantics.archive = ArchiveMode::MoveToArchive;
         assert_eq!(account_info(&generic)["archivePicker"], true);
+        assert_eq!(account_info(&generic)["folderPicker"], true);
         let jmap = Account {
             mail: hyperbox_core::contract::model::ServiceConfig::new(
                 MailBackend::Jmap {
@@ -456,6 +465,7 @@ mod tests {
             ..generic.clone()
         };
         assert_eq!(account_info(&jmap)["archivePicker"], true);
+        assert_eq!(account_info(&jmap)["folderPicker"], false);
         let graph = Account {
             mail: hyperbox_core::contract::model::ServiceConfig::new(
                 MailBackend::Graph,

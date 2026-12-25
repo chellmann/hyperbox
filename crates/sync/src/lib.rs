@@ -1490,6 +1490,15 @@ impl Engine {
         self.inner.db.close().await;
     }
 
+    /// Runs the Account's loop with another `session`, for a setting that its source reads when
+    /// it is made. The queued work stays. An Account whose loop does not run stays stopped.
+    pub async fn restart(&self, account: AccountId, session: Session) -> Result<()> {
+        match self.stop_loop(account).await {
+            Some((_, poll)) => self.start(account, session, poll),
+            None => Ok(()),
+        }
+    }
+
     /// Stops the Account's loops and waits until the store work they started has ended.
     /// Returns what started them and its poll, when they ran.
     async fn stop_loop(&self, account: AccountId) -> Option<(Session, Duration)> {

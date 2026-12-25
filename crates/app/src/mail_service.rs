@@ -281,6 +281,20 @@ pub mod qobject {
         #[qsignal]
         #[cxx_name = "archiveFoldersFound"]
         fn archive_folders_found(self: Pin<&mut MailService>, account: f64, json: QString);
+        /// The folders a person may hide (`Service::folder_choices`). Answers with
+        /// `folderChoicesFound`.
+        #[qinvokable]
+        #[cxx_name = "folderChoices"]
+        fn folder_choices(self: &MailService, account: f64);
+        /// `json` is null when the account's folders could not be read.
+        #[qsignal]
+        #[cxx_name = "folderChoicesFound"]
+        fn folder_choices_found(self: Pin<&mut MailService>, account: f64, json: QString);
+        /// Hides the folders in `ids` (a JSON list of remote ids) and shows the others. Answers
+        /// with `accountUpdated`.
+        #[qinvokable]
+        #[cxx_name = "setHiddenFolders"]
+        fn set_hidden_folders(self: &MailService, account: f64, ids: &QString);
         /// The icons of the library that match `query`, as JSON `[{name, label, path}]`: the
         /// suggested icons for an empty query (`account_icons::search`).
         #[qinvokable]
@@ -793,6 +807,31 @@ impl qobject::MailService {
             let _ = qt.queue(move |service| {
                 service.archive_folders_found(account, QString::from(json.as_str()));
             });
+        });
+    }
+
+    fn folder_choices(&self, account: f64) {
+        let qt = self.qt_thread();
+        let s = service();
+        s.spawn(async move {
+            let json = s
+                .folder_choices(AccountId(account as i64))
+                .await
+                .unwrap_or(serde_json::Value::Null)
+                .to_string();
+            let _ = qt.queue(move |service| {
+                service.folder_choices_found(account, QString::from(json.as_str()));
+            });
+        });
+    }
+
+    fn set_hidden_folders(&self, account: f64, ids: &QString) {
+        // A list that cannot be read must not show every folder again.
+        let Ok(ids) = serde_json::from_str::<Vec<String>>(&ids.to_string()) else {
+            return;
+        };
+        self.change_sending(account, move |s| async move {
+            s.set_hidden_folders(AccountId(account as i64), ids).await
         });
     }
 

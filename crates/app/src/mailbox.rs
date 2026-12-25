@@ -163,6 +163,13 @@ pub struct Row {
     /// 0 at the top level; 1 for a sub-folder, and so on.
     pub depth: usize,
     pub counted: Counted,
+    /// The Folder's remote id; empty for a mailbox and for a `group`.
+    pub id: String,
+    /// A level of the tree that holds no mail itself: the server has no such Folder, or the
+    /// person hid it. It only opens and closes.
+    pub group: bool,
+    /// It has rows under it.
+    pub parent: bool,
 }
 
 /// The mailboxes every Account has, in sidebar order: key, label, icon, count.
@@ -185,10 +192,9 @@ const CATEGORIES: [&str; 4] = [
     "CATEGORY_FORUMS",
 ];
 
-/// The sidebar rows of an Account: its mailboxes, its Gmail categories, then its own Folders
-/// A–Z, each sub-folder under its parent (`/` separates the parts, as Gmail and most IMAP
-/// servers do). Folders with a role are the mailboxes above (Important stays hidden).
-pub fn rows(folders: &[Folder]) -> Vec<Row> {
+/// The sidebar rows of an Account: its mailboxes, its Gmail categories, then the [`tree`] of
+/// its own Folders without the `hidden` ones (remote ids).
+pub fn rows(folders: &[Folder], hidden: &[String]) -> Vec<Row> {
     let mut rows: Vec<Row> = MAILBOXES
         .iter()
         .map(|&(key, label, icon, counted)| Row {
@@ -198,6 +204,9 @@ pub fn rows(folders: &[Folder]) -> Vec<Row> {
             icon,
             depth: 0,
             counted,
+            id: String::new(),
+            group: false,
+            parent: false,
         })
         .collect();
     for id in CATEGORIES {
@@ -205,14 +214,46 @@ pub fn rows(folders: &[Folder]) -> Vec<Row> {
             rows.push(folder_row(f, 0, Counted::None));
         }
     }
-    let mut own: Vec<&Folder> = folders
-        .iter()
-        .filter(|f| f.role.is_none() && !CATEGORIES.contains(&f.remote_id.as_str()))
+    rows.extend(tree(folders.iter().filter(|f| {
+        !CATEGORIES.contains(&f.remote_id.as_str()) && !hidden.contains(&f.remote_id)
+    })));
+    rows
+}
+
+/// The Folders with no role A–Z, each sub-folder under its parent (`/` separates the parts of
+/// a name). A parent that is not in `folders` gets a `group` row. Folders with a role are
+/// mailboxes of their own (Important stays hidden).
+pub fn tree<'a>(folders: impl Iterator<Item = &'a Folder>) -> Vec<Row> {
+    let key = |name: &str| -> Vec<String> { name.split('/').map(str::to_lowercase).collect() };
+    let mut own: Vec<(Vec<String>, &Folder)> = folders
+        .filter(|f| f.role.is_none())
+        .map(|f| (key(&f.name), f))
         .collect();
-    own.sort_by_cached_key(|f| f.name.split('/').map(str::to_lowercase).collect::<Vec<_>>());
-    for f in own {
-        let depth = f.name.matches('/').count();
-        rows.push(folder_row(f, depth, Counted::Unread));
+    own.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut rows: Vec<Row> = Vec::new();
+    // The levels above the next row, as the last row has them.
+    let mut open: Vec<String> = Vec::new();
+    for (path, f) in own {
+        let shared = open.iter().zip(&path).take_while(|(a, b)| a == b).count();
+        let parts: Vec<&str> = f.name.split('/').collect();
+        for depth in shared..path.len() - 1 {
+            rows.push(Row {
+                key: "",
+                folder: parts[..=depth].join("/"),
+                label: parts[depth].to_owned(),
+                icon: "folder",
+                depth,
+                counted: Counted::None,
+                id: String::new(),
+                group: true,
+                parent: true,
+            });
+        }
+        rows.push(folder_row(f, path.len() - 1, Counted::Unread));
+        open = path;
+    }
+    for i in 1..rows.len() {
+        rows[i - 1].parent = rows[i].depth > rows[i - 1].depth;
     }
     rows
 }
@@ -225,6 +266,9 @@ fn folder_row(f: &Folder, depth: usize, counted: Counted) -> Row {
         icon: "folder",
         depth,
         counted,
+        id: f.remote_id.clone(),
+        group: false,
+        parent: false,
     }
 }
 
@@ -332,7 +376,7 @@ mod tests {
             folder(6, "Label_6", "Legal", None),
             folder(7, "CATEGORY_PROMOTIONS", "Promotions", None),
         ];
-        let shown: Vec<(String, usize, Counted)> = rows(&folders)
+        let shown: Vec<(String, usize, Counted)> = rows(&folders, &[])
             .into_iter()
             .map(|r| (r.label, r.depth, r.counted))
             .collect();
@@ -357,5 +401,45 @@ mod tests {
         assert_eq!(shown[7].2, Counted::None, "a category has no count");
         assert_eq!(shown[11].1, 1, "a sub-folder is one level in");
         assert_eq!(shown[3].2, Counted::Total, "Drafts counts every thread");
+    }
+
+    /// The shared mailboxes of an IMAP account: a level that the server does not list, and one
+    /// that the person hid, are groups while something is under them.
+    #[test]
+    fn the_tree_has_a_group_for_each_level_without_a_folder() {
+        let folders = [
+            folder(1, "s/ana/INBOX", "shared/ana/Inbox", None),
+            folder(2, "s/ana/INBOX/Bills", "shared/ana/Inbox/Bills", None),
+            folder(3, "s/bob/INBOX", "shared/bob/Inbox", None),
+            folder(4, "Work", "Work", None),
+        ];
+        let shown = |hidden: &[&str]| -> Vec<String> {
+            let hidden: Vec<String> = hidden.iter().map(|h| h.to_string()).collect();
+            rows(&folders, &hidden)[MAILBOXES.len()..]
+                .iter()
+                .map(|r| {
+                    let mark = match (r.group, r.parent) {
+                        (true, _) => "*",
+                        (_, true) => "+",
+                        _ => "",
+                    };
+                    format!("{}{}{mark}", "-".repeat(r.depth), r.label)
+                })
+                .collect()
+        };
+        assert_eq!(
+            shown(&[]),
+            [
+                "shared*", "-ana*", "--Inbox+", "---Bills", "-bob*", "--Inbox", "Work"
+            ]
+        );
+        assert_eq!(
+            shown(&["s/ana/INBOX", "s/bob/INBOX"]),
+            ["shared*", "-ana*", "--Inbox*", "---Bills", "Work"]
+        );
+        assert_eq!(
+            shown(&["s/ana/INBOX", "s/ana/INBOX/Bills", "s/bob/INBOX"]),
+            ["Work"]
+        );
     }
 }

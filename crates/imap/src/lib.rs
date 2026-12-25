@@ -51,6 +51,7 @@ mod smtp;
 mod sync;
 mod uidset;
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::Poll;
@@ -129,6 +130,8 @@ pub struct ImapSource {
     refresh: RefreshCount,
     window_days: Option<u32>,
     gmail: bool,
+    /// The mailboxes that the person hid ([`Self::with_hidden`]).
+    hidden: Arc<HashSet<String>>,
     clock: Arc<dyn Clock>,
 }
 
@@ -161,6 +164,7 @@ impl ImapSource {
             refresh: RefreshCount::default(),
             window_days: None,
             gmail: false,
+            hidden: Arc::default(),
             clock: Arc::new(SystemClock),
         }
     }
@@ -197,6 +201,13 @@ impl ImapSource {
     /// Limit the background scan to recent mail. Older UIDs remain available on scroll.
     pub fn with_window(mut self, days: u32) -> Self {
         self.window_days = Some(days.max(1));
+        self
+    }
+
+    /// Leaves these mailboxes (remote ids) out of sync and search. The server's subscriptions
+    /// do not change.
+    pub fn with_hidden(mut self, folders: impl IntoIterator<Item = String>) -> Self {
+        self.hidden = Arc::new(folders.into_iter().collect());
         self
     }
 
@@ -239,6 +250,7 @@ impl ImapSource {
             });
         }
         session.use_gmail = self.gmail;
+        session.hidden = Arc::clone(&self.hidden);
         session.handed_out = Some(self.stamp());
         Ok(session)
     }

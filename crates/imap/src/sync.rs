@@ -109,6 +109,7 @@ async fn run_sync(
         .await?
         .into_iter()
         .map(|f| f.remote_id)
+        .filter(|path| !session.hidden.contains(path))
         .collect();
 
     let mut gone = Vec::new();

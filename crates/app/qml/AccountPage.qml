@@ -139,6 +139,16 @@ SettingsPage {
         return options
     }
     readonly property alias archiveSelect: archiveSelect
+    // "Choose…" of the "Folders" row, which shows where the account has `folderPicker`. The host
+    // reads the folders and gives them to `folderDialog.show`.
+    signal foldersRequested()
+    // The ids of the folders to hide.
+    signal hiddenFoldersChosen(var ids)
+    readonly property alias folderDialog: folderDialog
+    FolderChoiceDialog {
+        id: folderDialog
+        onSaved: ids => root.hiddenFoldersChosen(ids)
+    }
     // Sending (AccountSending): the name people see, an alias added, renamed or removed, a
     // signature, Gmail's list.
     signal senderNameSaved(string name)
@@ -381,6 +391,22 @@ SettingsPage {
                     options: root.archiveOptions
                     value: archiveRow.facts ? (archiveRow.facts.chosen?.id ?? "") : undefined
                     onActivated: v => { if (v !== value) root.archiveFolderChosen(v) }
+                }
+            }
+        }
+    }
+
+    SettingGroup {
+        visible: root.account.folderPicker === true
+        title: qsTr("Folders")
+        SettingCard {
+            SettingRow {
+                title: qsTr("Folders in Hyperbox")
+                description: qsTr("Choose which folders of this account the sidebar shows and Hyperbox syncs, shared folders too.")
+                Button {
+                    objectName: "chooseFolders"
+                    text: qsTr("Choose…")
+                    onClicked: root.foldersRequested()
                 }
             }
         }

@@ -9,6 +9,7 @@ use hyperbox_core::contract::model::{
 };
 use hyperbox_core::contract::store::Store;
 use hyperbox_core::contract::{Error, Result};
+use hyperbox_core::hidden_folders;
 use serde_json::{Value, json};
 
 use crate::{compose, view};
@@ -71,8 +72,10 @@ pub fn context(store: &dyn Store, id: ThreadId, accounts: &[Account]) -> Result<
     let can_delete = messages
         .iter()
         .any(|(m, _)| !m.folders.iter().any(|f| gone.contains(f)));
+    let hidden = hidden_folders::ids(&account.settings);
     let mut destinations: Vec<_> = folders
         .iter()
+        .filter(|f| !hidden.contains(&f.remote_id))
         .filter_map(|f| destination(f, account).map(|(order, key)| (order, key, f)))
         .collect();
     destinations.sort_by_cached_key(|(order, _, f)| (*order, f.name.to_lowercase()));

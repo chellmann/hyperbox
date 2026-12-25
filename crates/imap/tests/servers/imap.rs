@@ -119,7 +119,7 @@ async fn folders_have_roles_and_skip_noselect() {
             ("Archive", "Archive", Some(FolderRole::Archive)),
             ("Sent Items", "Sent Items", Some(FolderRole::Sent)),
             ("Junk", "Junk", Some(FolderRole::Spam)),
-            ("Parent/Entw&APw-rfe", "Entwürfe", None),
+            ("Parent/Entw&APw-rfe", "Parent/Entwürfe", None),
         ]
     );
 }
@@ -715,6 +715,94 @@ async fn trash_moves_the_message_out_of_every_mailbox() {
     assert_eq!(s.uids("INBOX"), [2]);
     assert!(s.uids("Archive").is_empty());
     assert_eq!(s.uids("Trash").len(), 1);
+}
+
+/// A server with the shared INBOX of another person and one mail that both people got.
+async fn shared_world() -> (World, u32, u32) {
+    let world = World::new(&["UIDPLUS", "MOVE", "NAMESPACE"]).await;
+    let mut s = world.imap.lock();
+    s.add_mailbox("shared/ana/INBOX", &[], 201);
+    let mail = message("1@example.com", "to both");
+    let date = "01-Nov-2026 10:00:00 +0000";
+    let own = s.append("INBOX", &mail, date, &[]);
+    let shared = s.append("shared/ana/INBOX", &mail, date, &[]);
+    drop(s);
+    (world, own, shared)
+}
+
+/// The same mail in another person's mailbox is theirs: the Trash takes only the account's own
+/// copy, whichever copy names the Message.
+#[tokio::test]
+async fn trash_leaves_the_copy_in_a_shared_mailbox() {
+    for from_shared in [false, true] {
+        let (world, own, shared) = shared_world().await;
+        let remote_id = match from_shared {
+            false => format!("INBOX/101:{own}"),
+            true => format!("shared/ana/INBOX/201:{shared}"),
+        };
+        let action = Action::Trash { remote_id };
+        world.source().apply(&action).await.unwrap();
+        let mut s = world.imap.lock();
+        assert!(s.uids("INBOX").is_empty(), "from_shared {from_shared}");
+        assert_eq!(s.uids("Trash").len(), 1);
+        assert_eq!(s.uids("shared/ana/INBOX"), [shared]);
+    }
+}
+
+/// A mail that is only in the shared mailbox goes to the Trash from there.
+#[tokio::test]
+async fn trash_moves_a_mail_that_is_only_in_a_shared_mailbox() {
+    let (world, own, shared) = shared_world().await;
+    let trash = |remote_id| Action::Trash { remote_id };
+    let source = world.source();
+    source
+        .apply(&trash(format!("INBOX/101:{own}")))
+        .await
+        .unwrap();
+    source
+        .apply(&trash(format!("shared/ana/INBOX/201:{shared}")))
+        .await
+        .unwrap();
+    let mut s = world.imap.lock();
+    assert!(s.uids("shared/ana/INBOX").is_empty());
+}
+
+/// A mailbox that the person hid is never opened by a sync; its copies leave the store when it
+/// is hidden later, and come back when it shows again. The server keeps every message.
+#[tokio::test]
+async fn a_hidden_mailbox_does_not_sync() {
+    let (world, _, shared) = shared_world().await;
+    world.imap.lock().append(
+        "shared/ana/INBOX",
+        &message("2@example.com", "only ana"),
+        "02-Nov-2026 10:00:00 +0000",
+        &[],
+    );
+    let hidden = || world.source().with_hidden(["shared/ana/INBOX".to_owned()]);
+
+    let (calls, _) = sync_all(&hidden(), None, 50).await;
+    let all = calls.concat();
+    let seen: Vec<_> = new_messages(&all).into_iter().map(subject).collect();
+    assert_eq!(seen, ["to both"]);
+    let opened = |s: &str| s.contains("shared/ana") && !s.starts_with("LIST");
+    assert!(!world.imap.lock().log.iter().any(|l| opened(l)));
+
+    let (calls, cursor) = sync_all(&world.source(), None, 50).await;
+    assert_eq!(new_messages(&calls.concat()).len(), 2);
+    let (calls, cursor) = sync_all(&hidden(), Some(cursor), 50).await;
+    let gone = calls.concat();
+    assert!(
+        gone.iter().any(|c| matches!(c, Change::Deleted { .. })),
+        "{gone:?}"
+    );
+    let (calls, _) = sync_all(&world.source(), Some(cursor), 50).await;
+    let back = calls.concat();
+    let seen: Vec<_> = new_messages(&back).into_iter().map(subject).collect();
+    assert!(seen.contains(&"only ana".to_owned()), "{seen:?}");
+    assert_eq!(
+        world.imap.lock().uids("shared/ana/INBOX"),
+        [shared, shared + 1]
+    );
 }
 
 #[tokio::test]

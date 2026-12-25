@@ -854,7 +854,7 @@ AppFrame {
         if (saved.account >= 0 && !owner) return setMailbox(-1, "inbox", "", false)
         const account = owner ? owner.id : -1
         const available = owner ?? nav.accounts[0]
-        if (available.rows.some(r => r.key === saved.key && r.folder === saved.folder))
+        if (available.rows.some(r => !r.group && r.key === saved.key && r.folder === saved.folder))
             setMailbox(account, saved.key, saved.folder, false)
         else
             setMailbox(account, "inbox", "", false)
@@ -1662,6 +1662,8 @@ AppFrame {
                     root.showPage(1)
                 }
                 onAccountToggled: (index, open) => root.setOpen(root.nav.accounts[index].id, open)
+                closedFolders: sidebarState.closedFolders
+                onFolderToggled: (key, open) => sidebarState.setFolderOpen(key, open)
             }
         }
         // The docked panel's handle, on its right border as the list's is on its own (in islands,
@@ -1829,6 +1831,8 @@ AppFrame {
                 onComposeClicked: { overlay.finishChoice(); root.compose.newMessage("sidebar") }
                 onMailboxActivated: (account, key, folderName) => { overlay.finishChoice(); root.go(account, key, folderName) }
                 onAccountToggled: (index, open) => root.setOpen(root.nav.accounts[index].id, open)
+                closedFolders: sidebarState.closedFolders
+                onFolderToggled: (key, open) => sidebarState.setFolderOpen(key, open)
             }
         }
     }
