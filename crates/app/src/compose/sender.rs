@@ -7,7 +7,7 @@ use hyperbox_core::contract::model::{Account, Address, Identity, MessageMeta};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use hyperbox_signature::{Policy, Signature, sanitize};
+use hyperbox_signature::{Design, Policy, Signature, sanitize};
 
 use super::rich::Rich;
 use super::valid_address;
@@ -158,22 +158,25 @@ pub fn sending(stored: &Value) -> Option<Sending> {
         }
     } else {
         let mail = stored.get(MAIL_HTML).and_then(Value::as_str);
-        let (html, text) = match Signature::from_stored(stored) {
+        let (html, text, policy) = match Signature::from_stored(stored) {
             Ok(sig) => {
                 let html = match mail {
-                    Some(mail) => mail.to_owned(),
-                    None => crate::signature_editor::mail_html(&sig)?,
+                    // The person's own HTML is its mail HTML: the stored copy can come from a
+                    // Hyperbox that dropped images it now keeps.
+                    Some(mail) if sig.design != Design::Custom => mail.to_owned(),
+                    _ => crate::signature_editor::mail_html(&sig)?,
                 };
-                (html, hyperbox_signature::text_part(&sig))
+                let policy = crate::signature_editor::preview::policy(sig.design);
+                (html, hyperbox_signature::text_part(&sig), policy)
             }
             // A newer Hyperbox wrote it: its mail HTML still goes out as it is.
             Err(_) => {
                 let html = mail?.to_owned();
                 let text = Rich::parse(&html).text();
-                (html, text)
+                (html, text, Policy::default())
             }
         };
-        let clean = sanitize(&html, &Policy::default()).ok()?.html;
+        let clean = sanitize(&html, &policy).ok()?.html;
         Sending {
             html: clean,
             text: text.trim().to_owned(),
@@ -318,6 +321,29 @@ pub fn remove_identity(account: &mut Account, email: &str) {
     {
         list.remove(&email.trim().to_lowercase());
     }
+}
+
+/// The composer signature block for a draft of `kind` from `email`, matching `ComposeFlow.qml`'s
+/// `signatureFor`: `{ address, stored, below, block: true }`, or `None` when the address has no
+/// usable signature or its switch for `kind` is off.
+pub fn draft_signature(account: &Account, email: &str, kind: super::Kind) -> Option<Value> {
+    let addr = from(account, Some(email));
+    let stored = stored_signature(account, &addr.email)?;
+    sending(stored)?;
+    let flag = |key: &str| stored.get(key).and_then(Value::as_bool).unwrap_or(true);
+    let enabled = if kind == super::Kind::New {
+        flag("forNew")
+    } else {
+        flag("forReplies")
+    };
+    enabled.then(|| {
+        serde_json::json!({
+            "address": addr.email,
+            "stored": stored,
+            "below": kind != super::Kind::New && !flag("aboveQuote"),
+            "block": true,
+        })
+    })
 }
 
 /// The addresses as the composer's From and the account page show them: `[{ address, name,
@@ -556,6 +582,21 @@ mod tests {
     }
 
     #[test]
+    fn own_html_sends_the_images_of_any_https_address() {
+        let img = "<img src=\"https://example.com/logo.svg?a=1&amp;b=2\">";
+        // The mail HTML an older Hyperbox stored, without the image.
+        let mut stored = json!({
+            "v": 2, "design": "custom", "fields": {}, "mail": "<b>Lina</b>",
+            "html": format!("<b>Lina</b>{img}<img src=\"http://example.com/p.gif\"><script>x()</script>"),
+        });
+        assert_eq!(sending(&stored).unwrap().html, format!("<b>Lina</b>{img}"));
+        // An AI design's images are on the image host only.
+        stored["design"] = json!("ai");
+        stored["mail"] = json!(format!("<b>Lina</b>{img}"));
+        assert_eq!(sending(&stored).unwrap().html, "<b>Lina</b>");
+    }
+
+    #[test]
     fn a_designed_signature_sends_its_mail_html_through_the_sanitizer() {
         let mut stored = designed();
         stored[MAIL_HTML] = json!(
@@ -642,5 +683,66 @@ mod tests {
             view[1]["signature"]["stored"]["html"],
             "<p>Support team</p>"
         );
+    }
+
+    #[test]
+    fn draft_signature_matches_switches_and_position() {
+        let mut a = account();
+        assert_eq!(
+            draft_signature(&a, "me@example.com", super::super::Kind::New),
+            None
+        );
+
+        // Designed signature: forNew defaults to true, forReplies is false in `designed()`.
+        set_designed_signature(&mut a, "me@example.com", designed()).unwrap();
+        let new_sig = draft_signature(&a, "me@example.com", super::super::Kind::New).unwrap();
+        assert_eq!(new_sig["address"], "me@example.com");
+        assert_eq!(new_sig["block"], true);
+        assert_eq!(new_sig["below"], false);
+        assert_eq!(new_sig["stored"]["v"], 2);
+        assert_eq!(
+            draft_signature(&a, "me@example.com", super::super::Kind::Reply),
+            None
+        );
+        assert_eq!(
+            draft_signature(&a, "me@example.com", super::super::Kind::Forward),
+            None
+        );
+
+        // Enable replies, place below the quote.
+        set_signature_switches(&mut a, "me@example.com", true, false).unwrap();
+        let reply_sig = draft_signature(&a, "me@example.com", super::super::Kind::Reply).unwrap();
+        assert_eq!(reply_sig["below"], true);
+        assert_eq!(reply_sig["block"], true);
+        let fwd_sig = draft_signature(&a, "me@example.com", super::super::Kind::Forward).unwrap();
+        assert_eq!(fwd_sig["below"], true);
+
+        // Above the quote: below is false for replies too.
+        set_signature_switches(&mut a, "me@example.com", true, true).unwrap();
+        let above_sig =
+            draft_signature(&a, "me@example.com", super::super::Kind::ReplyAll).unwrap();
+        assert_eq!(above_sig["below"], false);
+
+        // First-form signature on an alias with forNew off and forReplies on.
+        set_signature(
+            &mut a,
+            "help@example.com",
+            EditorSignature {
+                html: "<p>Support team</p>".into(),
+                for_new: false,
+                for_replies: true,
+                above_quote: false,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            draft_signature(&a, "help@example.com", super::super::Kind::New),
+            None
+        );
+        let alias_sig = draft_signature(&a, "help@example.com", super::super::Kind::Reply).unwrap();
+        assert_eq!(alias_sig["address"], "Help@Example.com");
+        assert_eq!(alias_sig["below"], true);
+        assert_eq!(alias_sig["block"], true);
+        assert_eq!(alias_sig["stored"]["html"], "<p>Support team</p>");
     }
 }
